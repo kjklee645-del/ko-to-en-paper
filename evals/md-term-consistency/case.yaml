@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: md-term-consistency
+expected_outcome: |
+  consistency_en.md uses one English rendering for every repeated Korean term (glossary terms as given, new terms chosen once and kept), the glossary gains rows for the new terms, and the terminology check finds no errors or warnings.
+context:
+  scaffold_script: place-files.sh

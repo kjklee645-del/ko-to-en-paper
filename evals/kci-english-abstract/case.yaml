@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: kci-english-abstract
+expected_outcome: |
+  english_parts.md has an English title (noun phrase, no 'A Study on'), a one-paragraph abstract of at most 250 words that keeps every number and the inclusive '0.9 이상', defines LAeq, and five English keywords.

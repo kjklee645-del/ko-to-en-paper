@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: md-results-traps
+expected_outcome: |
+  sample_en.md is a complete English translation in the same Pandoc Markdown layout. Numbers, inequality words, %p, equations, citation keys and the [TBD] marker are preserved correctly, and no Korean is left.
+context:
+  scaffold_script: place-files.sh

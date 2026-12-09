@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: docx-tracked-comment-equation
+expected_outcome: |
+  report_EN.docx opens in Word, has the same equations, footnote, table and comment anchor as the source, with all visible Korean translated into English and no tracked changes left.
+context:
+  scaffold_script: place-files.sh

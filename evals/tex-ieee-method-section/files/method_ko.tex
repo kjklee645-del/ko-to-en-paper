@@ -1,0 +1,37 @@
+\documentclass[journal]{IEEEtran}
+\usepackage{kotex}
+\usepackage{amsmath}
+\usepackage{siunitx}
+\usepackage{booktabs}
+\newcommand{\todo}[1]{\textbf{[TODO: #1]}}
+\begin{document}
+
+\section{제안 방법}
+\label{sec:method}
+
+본 절에서는 교차로 도착 시간(time-to-intersection, TTI)을 직접 예측하는 경량 모델을 제안한다. 기존의 궤적 예측 모델은 전체 예측 구간의 좌표를 출력하므로 연산량이 크다~\cite{tang2024hpnet,zhou2023qcnet}.
+
+입력 특징 벡터 $\mathbf{x}_t$는 속도, 가속도 및 정지선까지의 거리로 구성되며, 예측값 $\hat{\tau}$는 식~\eqref{eq:tti}로 계산한다.
+\begin{equation}
+\hat{\tau} = f_{\theta}(\mathbf{x}_{t-T:t}), \quad T = \SI{3}{\second}
+\label{eq:tti}
+\end{equation}
+여기서 $f_{\theta}$는 학습 가능한 매개변수 $\theta$를 갖는 신경망이다. 학습에는 총 1만 2천 개의 접근 사례를 사용하였으며, 정지선까지의 거리가 \SI{150}{\meter} 이내인 차량만 포함하였다~\cite{lee2025}.
+
+\begin{table}[t]
+\caption{모델별 예측 오차 비교}
+\label{tab:error}
+\centering
+\begin{tabular}{lcc}
+\toprule
+모델 & MAE (s) & 추론 시간 (ms) \\
+\midrule
+궤적 예측 모델 & 0.82 & 41.5 \\
+제안 모델 & 0.61 & 3.2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+표~\ref{tab:error}에서 보는 바와 같이 제안 모델의 MAE는 0.61초로 궤적 예측 모델보다 25.6\% 낮았으며, 추론 시간은 약 13배 짧았다. \todo{외부 데이터셋 결과 추가}
+
+\end{document}

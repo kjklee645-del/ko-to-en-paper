@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: tex-ieee-method-section
+expected_outcome: |
+  method_en.tex is an English version with identical LaTeX structure: same citation, label and reference keys, unchanged equation, same table structure, kotex removed and no Korean left.
+context:
+  scaffold_script: place-files.sh
