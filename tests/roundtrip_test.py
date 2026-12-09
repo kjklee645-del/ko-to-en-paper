@@ -2,7 +2,7 @@
 
 Every segment is written back with its own text; the output must keep the same
 visible text and the same objects (images, equations, tables, fields, comments).
-Usage: python tests/roundtrip_test.py scripts <source> <workdir>
+Usage: python tests/roundtrip_test.py plugins/ko-to-en-paper/skills/ko-to-en-paper/scripts <source> <workdir>
 """
 import re
 import subprocess

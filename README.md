@@ -20,29 +20,31 @@ A Claude skill that translates Korean academic manuscripts into journal-ready En
 | `check_terms.py` | 같은 한국어 용어가 끝까지 같은 영어로 옮겨졌는지, 용어집 준수, 피할 표현, 대소문자·하이픈 흔들림, 약어를 정의한 뒤 다시 풀어 쓴 곳 |
 | `check_style.py` | 미국식·영국식 철자, 직역투와 과장된 표현, 약어 정의 순서, 초록 길이 |
 
+스크립트는 사용자가 준 원고 파일만 읽고 새 결과 파일을 쓰며, 네트워크에 접속하지 않습니다.
+
 ## 설치
-
-### Claude Code
-
-Windows (명령 프롬프트):
-
-```
-git clone https://github.com/kjklee645-del/ko-to-en-paper "%USERPROFILE%\.claude\skills\ko-to-en-paper"
-pip install lxml
-```
-
-macOS·Linux:
-
-```
-git clone https://github.com/kjklee645-del/ko-to-en-paper ~/.claude/skills/ko-to-en-paper
-pip install lxml
-```
-
-새 버전은 그 폴더에서 `git pull`로 받습니다. 처음 설치한 뒤 `python scripts/doctor.py`로 환경을 확인할 수 있습니다.
 
 ### claude.ai
 
-이 저장소를 ZIP으로 내려받아(Code → Download ZIP) 스킬로 올립니다. ZIP 안의 폴더 하나에 `SKILL.md`가 들어 있으면 됩니다.
+Anthropic 플러그인 디렉터리에 등록되면 claude.ai에서 바로 추가할 수 있습니다(심사 예정). 그 전에는 `plugins/ko-to-en-paper/skills/ko-to-en-paper` 폴더를 ZIP으로 압축해 스킬로 올립니다.
+
+### Claude Code
+
+Claude Code 세션 안에서 한 번에 설치합니다(Claude Code 2.1.275 이상).
+
+```
+/plugin install ko-to-en-paper --marketplace kjklee645-del/ko-to-en-paper
+```
+
+터미널에서는 다음과 같이 설치합니다.
+
+```
+claude plugin marketplace add kjklee645-del/ko-to-en-paper
+claude plugin install ko-to-en-paper@kjklee645-del
+pip install lxml
+```
+
+새 버전은 `claude plugin update ko-to-en-paper@kjklee645-del`로 받습니다.
 
 ## 사용 예
 
@@ -59,12 +61,17 @@ pip install lxml
 ## 구성
 
 ```
-SKILL.md                  작업 절차
-references/               번역 규칙, 직역투 예시, 저널별 규칙
-scripts/                  세그먼트 추출·반영, 검사, 대역본 생성
-evals/                    테스트 케이스 (claude plugin eval 형식)
-tests/roundtrip_test.py   추출 → 반영이 원고를 손상하지 않는지 확인
+.claude-plugin/marketplace.json        Claude Code 마켓플레이스 목록
+plugins/ko-to-en-paper/                플러그인 (디렉터리에 제출하는 폴더)
+  .claude-plugin/plugin.json           플러그인 정보
+  skills/ko-to-en-paper/SKILL.md       작업 절차
+  skills/ko-to-en-paper/references/    번역 규칙, 직역투 예시, 저널별 규칙
+  skills/ko-to-en-paper/scripts/       세그먼트 추출·반영, 검사, 대역본 생성
+evals/                                 테스트 케이스 (claude plugin eval 형식)
+tests/roundtrip_test.py                추출 → 반영이 원고를 손상하지 않는지 확인
 ```
+
+원고 왕복 테스트: `python tests/roundtrip_test.py plugins/ko-to-en-paper/skills/ko-to-en-paper/scripts <원고 파일> <작업 폴더>`
 
 ## 주의
 

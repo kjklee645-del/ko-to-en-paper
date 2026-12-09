@@ -1,0 +1,15 @@
+{
+  "name": "kjklee645-del",
+  "description": "Claude plugins by kjklee645-del: Korean-to-English academic manuscript translation",
+  "owner": {
+    "name": "kjklee645-del",
+    "url": "https://github.com/kjklee645-del"
+  },
+  "plugins": [
+    {
+      "name": "ko-to-en-paper",
+      "source": "./plugins/ko-to-en-paper",
+      "description": "Korean academic manuscripts into journal-ready English, with number, citation and terminology checks"
+    }
+  ]
+}
