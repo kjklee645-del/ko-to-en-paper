@@ -9,7 +9,7 @@
     {
       "name": "ko-to-en-paper",
       "source": "./plugins/ko-to-en-paper",
-      "description": "Korean academic manuscripts into journal-ready English, with number, citation and terminology checks"
+      "description": "Korean academic manuscripts into journal-ready English, with number, citation and terminology checks, a back-translation review and reviewer response letters"
     }
   ]
 }

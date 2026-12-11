@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# ko-to-en-paper: standalone script (reads no other file of the skill).
 """
 bilingual.py - side-by-side review file (Korean | English) for the author.
 
@@ -14,14 +15,112 @@ No third-party packages needed.
 from __future__ import annotations
 
 import argparse
+import glob
 import re
 import sys
 import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from segments import read_en_files, read_segfile, utf8_console  # noqa: E402
+
+HEADER_RE = re.compile(r"^@@ (\S+)(.*)$")
+
+ATTR_RE = re.compile(r'(\w[\w-]*)=("([^"]*)"|\S+)')
+
+def utf8_console() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+def parse_header_rest(rest: str) -> tuple[list[str], dict]:
+    words, attrs = [], {}
+    pos = 0
+    rest = rest.strip()
+    while pos < len(rest):
+        m = ATTR_RE.match(rest, pos)
+        if m:
+            attrs[m.group(1)] = m.group(3) if m.group(3) is not None else m.group(2)
+            pos = m.end()
+        else:
+            nxt = rest.find(" ", pos)
+            if nxt == -1:
+                nxt = len(rest)
+            words.append(rest[pos:nxt])
+            pos = nxt
+        while pos < len(rest) and rest[pos] == " ":
+            pos += 1
+    return words, attrs
+
+def read_segfile(path: Path) -> tuple[dict, dict, list[str]]:
+    meta: dict = {}
+    segs: dict = {}
+    order: list[str] = []
+    cur = None
+    buf: list[str] = []
+
+    def finish():
+        if cur is None:
+            return
+        while buf and buf[-1].strip() == "":
+            buf.pop()
+        lines = [ln[1:] if ln.startswith("\\@@ ") else ln for ln in buf]
+        cur["text"] = "\n".join(lines)
+        if cur["id"] not in segs:
+            order.append(cur["id"])
+        segs[cur["id"]] = cur
+
+    with open(path, encoding="utf-8-sig") as f:
+        for raw in f:
+            line = raw.rstrip("\n").rstrip("\r")
+            if line.startswith("<!-- ko-to-en-paper segments"):
+                for part in line.strip("<!-> ").split("|"):
+                    if "=" in part:
+                        k, v = part.strip().split("=", 1)
+                        meta[k.strip()] = v.strip()
+                continue
+            if cur is None and line.startswith("<!--"):
+                continue
+            m = HEADER_RE.match(line)
+            if m:
+                finish()
+                words, attrs = parse_header_rest(m.group(2))
+                flags = [w for w in words if w]
+                cur = {
+                    "id": m.group(1),
+                    "flags": flags,
+                    "attrs": attrs,
+                    "delete": any(w.upper() == "DELETE" for w in flags),
+                    "action": next((w for w in flags if w in ("translate", "keep")), ""),
+                    "lang": next((w for w in flags if w in ("ko", "en", "mixed", "none")), ""),
+                }
+                buf = []
+                continue
+            if cur is not None:
+                buf.append(line)
+    finish()
+    return meta, segs, order
+
+def expand_paths(paths: list) -> list:
+    out = []
+    for p in paths:
+        p = Path(p)
+        if not p.exists() and any(ch in str(p) for ch in "*?["):
+            hits = sorted(Path(x) for x in glob.glob(str(p)))
+            if hits:
+                out += hits
+                continue
+        out.append(p)
+    return out
+
+def read_en_files(paths: list[Path]) -> dict:
+    merged: dict = {}
+    for p in expand_paths(paths):
+        _, segs, _ = read_segfile(p)
+        merged.update(segs)
+    return merged
+
 
 LABELS = {
     "drawing": "그림", "AlternateContent": "그림", "pict": "그림", "object": "개체", "oMath": "수식",
@@ -30,7 +129,6 @@ LABELS = {
     "citation-field": "인용 필드", "bookmarkStart": "책갈피", "bookmarkEnd": "책갈피",
     "commentRangeStart": "메모 범위", "commentRangeEnd": "메모 범위",
 }
-
 
 def readable(text: str, ph_attr: str) -> str:
     kinds = {}
@@ -45,7 +143,6 @@ def readable(text: str, ph_attr: str) -> str:
         return f"[{LABELS.get(kind, kind or '개체')}]"
     t = re.sub(r"⟦(\d+)⟧", label, text)
     return re.sub(r"⟨/?(b|i|u|sup|sub|s\d+)⟩", "", t)
-
 
 def rows_for(ko_path: Path, en_paths: list[Path], only_done: bool = False):
     meta, ko, order = read_segfile(ko_path)
@@ -71,14 +168,12 @@ def rows_for(ko_path: Path, en_paths: list[Path], only_done: bool = False):
         rows.append((sid, where, readable(s["text"], ph), en_txt))
     return meta, rows
 
-
 def write_md(path: Path, meta: dict, rows) -> None:
     out = [f"# 대역 검토: {meta.get('source', '')}", "", "| id | 위치 | 한국어 | English |", "|---|---|---|---|"]
     for sid, where, ko, en in rows:
         c = lambda s: s.replace("|", "\\|").replace("\n", "<br>")
         out.append(f"| {sid} | {c(where)} | {c(ko)} | {c(en)} |")
     path.write_text("\n".join(out) + "\n", encoding="utf-8")
-
 
 def cell(text: str, width: int, bold: bool = False, shade: str | None = None) -> str:
     paras = []
@@ -88,7 +183,6 @@ def cell(text: str, width: int, bold: bool = False, shade: str | None = None) ->
         paras.append(f'<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r>{rpr}<w:t xml:space="preserve">{escape(line)}</w:t></w:r></w:p>')
     shd = f'<w:shd w:val="clear" w:color="auto" w:fill="{shade}"/>' if shade else ""
     return f'<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>{shd}</w:tcPr>{"".join(paras)}</w:tc>'
-
 
 def write_docx(path: Path, meta: dict, rows) -> None:
     widths = (1100, 900, 6000, 6000)
@@ -128,7 +222,6 @@ def write_docx(path: Path, meta: dict, rows) -> None:
         z.writestr("_rels/.rels", rels)
         z.writestr("word/document.xml", doc)
 
-
 def main(argv=None) -> int:
     utf8_console()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -147,6 +240,6 @@ def main(argv=None) -> int:
     print(f"wrote {out}: {len(rows)} rows ({todo} still untranslated)")
     return 0
 
-
 if __name__ == "__main__":
     sys.exit(main())
+

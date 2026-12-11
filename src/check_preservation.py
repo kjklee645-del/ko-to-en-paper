@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+check_preservation.py - compare Korean source segments with their English
+translation and flag anything that was lost or changed in meaning.
+
+  python check_preservation.py paper.ko.seg.md paper.en.seg.md [more.en.seg.md ...] [-o report.md]
+
+Checks per segment
+  E  untranslated segment, Korean left in the English, ⟦n⟧ objects lost or repeated,
+     unbalanced ⟨tags⟩, citation keys / cross-reference labels / math changed,
+     table structure changed
+  W  numbers missing (Korean 만·억 units are converted first), symbols (± ≤ ≥ × ...) lost,
+     inequality words (이상/이하/초과/미만/이내) not rendered or rendered with the wrong
+     strictness, %p not rendered as percentage points, author-year citations not
+     converted (등 -> et al., A·B -> A and B), figure/table/equation numbers lost,
+     placeholders such as [TBD] changed
+  I  numbers that appear only in the English
+Exit status 1 when there is at least one E.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+from segfile import EN_TOKEN_RE, HANGUL_RE, read_en_files, read_segfile, utf8_console
+from numutil import en_numbers, ko_numbers
+
+# ---------------------------------------------------------------- patterns
+
+SYMBOLS = "±∓≤≥≦≧×÷°′″‰√∑∏∫∞≈≃≅≠≡∝∈∉⊂→←↔⇒⇔∀∃∂∇μΩαβγδεζηθικλνξπρστυφχψωΓΔΘΛΞΠΣΦΨ"
+INEQ = {
+    "이상": (["or more", "or higher", "or greater", "or larger", "or longer", "or above", "and above",
+             "and over", "at least", "≥", "no less than", "no fewer than", "minimum of", "not less than"],
+            ["more than", "greater than", "higher than", "exceed", "above", "over "]),
+    "이하": (["or less", "or lower", "or fewer", "or below", "or shorter", "and below", "at most", "≤",
+             "no more than", "no greater than", "up to", "maximum of", "not more than", "not exceeding"],
+            ["less than", "lower than", "fewer than", "below", "under "]),
+    "초과": (["more than", "greater than", "higher than", "exceed", "above", ">", "over "],
+            ["or more", "at least", "≥", "or higher", "or greater"]),
+    "미만": (["less than", "fewer than", "lower than", "below", "under", "<", "shorter than", "smaller than"],
+            ["or less", "at most", "≤", "or lower", "or fewer", "up to"]),
+    "이내": (["within", "up to", "at most", "≤", "no more than", "or less", "not exceeding"], []),
+}
+INEQ_RE = re.compile(r"(\d[\d,.]*\s*(?:%p|%|[A-Za-z/()°]+|[가-힣]{0,3})?\s*)(이상|이하|초과|미만|이내)")
+KO_CITE_RE = re.compile(
+    r"([A-Z][A-Za-z'’\-]+(?:\s[A-Z][A-Za-z'’\-]+)?)"
+    r"(?:\s*(?:·|‧|∙|・|와|과|및|&)\s*([A-Z][A-Za-z'’\-]+))?"
+    r"(\s*(?:등|외))?\s*[,，]\s*((?:19|20)\d{2}[a-z]?)"
+)
+KO_NAME_CITE_RE = re.compile(r"([가-힣]{2,4})\s*(?:외|등)(?:\s*\d인)?\s*[,，(]?\s*((?:19|20)\d{2}[a-z]?)")
+XREF = [
+    (re.compile(r"그림\s*(\d+[a-z]?)"), r"(?:Fig\.|Figs\.|Figure|Figures)\s*(?:[\dA-Za-z(),–\-\s]|and)*?\b{n}\b", "그림"),
+    (re.compile(r"표\s*(\d+)"), r"(?:Table|Tables)\s*(?:[\dA-Za-z(),–\-\s]|and)*?\b{n}\b", "표"),
+    (re.compile(r"(?:수식|식)\s*\(?(\d+)\)?"), r"(?:Eq\.|Eqs\.|Equation|Equations)\s*(?:[\d(),–\-\s]|and)*?\(?{n}\)?", "식"),
+    (re.compile(r"부록\s*([A-Z0-9]+)"), r"Appendix\s*{n}\b", "부록"),
+    (re.compile(r"(\d+(?:\.\d+)*)\s*(?:장|절)"), r"(?:Section|Sections|Chapter|Sec\.)\s*{n}\b", "절"),
+]
+MARKER_RES = [
+    re.compile(r"\[TBD[^\]]*\]"), re.compile(r"\[RESULT PENDING[^\]]*\]"), re.compile(r"\[TBV\]"),
+    re.compile(r"\\todo\{"), re.compile(r"\\note\{"), re.compile(r"\bTODO\b"),
+]
+URL_RE = re.compile(r"https?://[^\s)\]}>\"']+|10\.\d{4,9}/[^\s)\]}>\"']+|[\w.+-]+@[\w-]+\.[\w.]+")
+PANDOC_KEY_RE = re.compile(r"@([A-Za-z0-9_][\w:.#$%&\-+?<>~/]*)")
+TEX_CITE_RE = re.compile(r"\\cite[a-zA-Z]*\*?(?:\[[^\]]*\]){0,2}\{([^}]*)\}")
+TEX_KEYS_RE = re.compile(r"\\(label|ref|eqref|autoref|cref|Cref|pageref)\{([^}]*)\}")
+NUM_CITE_RE = re.compile(r"\[(\d+(?:\s*[,–\-]\s*\d+)*)\]")
+
+
+def strip_comments(text: str, fmt: str) -> str:
+    if fmt == "tex":
+        return "\n".join(re.sub(r"(?<!\\)%.*$", "", ln) for ln in text.split("\n"))
+    if fmt == "md":
+        return re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    return text
+
+
+def math_spans(text: str) -> list[str]:
+    spans = []
+    t = text
+    for pat in (r"\$\$(.+?)\$\$", r"\\\[(.+?)\\\]",
+                r"\\begin\{(equation|align|gather|multline|eqnarray|displaymath)\*?\}(.+?)\\end\{\1\*?\}"):
+        for m in re.finditer(pat, t, flags=re.S):
+            spans.append(m.group(m.lastindex))
+        t = re.sub(pat, " ", t, flags=re.S)
+    for m in re.finditer(r"(?<![\\$])\$(?!\$)(.+?)(?<!\\)\$", t, flags=re.S):
+        spans.append(m.group(1))
+    out = []
+    for s in spans:
+        s = re.sub(r"\\(?:text|textrm|mbox|textnormal)\{[^{}]*\}", r"\\text{}", s)
+        out.append(re.sub(r"\s+", "", s))
+    return out
+
+
+def tag_counts(text: str) -> tuple[Counter, list[str]]:
+    c = Counter()
+    stack, problems = [], []
+    for m in re.finditer(r"⟨(/?)(b|i|u|sup|sub|s\d+)⟩", text):
+        name = m.group(2)
+        if m.group(1):
+            if name in stack:
+                del stack[len(stack) - 1 - stack[::-1].index(name)]
+            else:
+                problems.append(f"⟨/{name}⟩ without opening tag")
+        else:
+            stack.append(name)
+            c[name] += 1
+    if stack:
+        problems.append(f"unclosed {stack}")
+    return c, problems
+
+
+# ---------------------------------------------------------------- checks
+
+def check_segment(sid: str, ko: str, en: str, fmt: str) -> list[tuple[str, str]]:
+    f: list[tuple[str, str]] = []
+    ko_v = strip_comments(ko, fmt)
+    en_v = strip_comments(en, fmt)
+
+    left = HANGUL_RE.findall(EN_TOKEN_RE.sub("", en_v))
+    if left:
+        frag = "".join(re.findall(r"[^\s]*[\uac00-\ud7a3]+[^\s]*", en_v)[:3])
+        f.append(("E", f"Korean left in the English: {frag[:60]}"))
+
+    ph_ko = Counter(re.findall(r"⟦(\d+)⟧", ko))
+    ph_en = Counter(re.findall(r"⟦(\d+)⟧", en))
+    if ph_ko != ph_en:
+        lost = sorted(set(ph_ko) - set(ph_en), key=int)
+        extra = sorted((set(ph_en) - set(ph_ko)) | {k for k, v in ph_en.items() if v > 1}, key=int)
+        f.append(("E", f"objects ⟦n⟧ lost {lost} / unknown or repeated {extra}"))
+
+    tc_ko, _ = tag_counts(ko)
+    tc_en, probs = tag_counts(en)
+    for p in probs:
+        f.append(("E", f"formatting tags: {p}"))
+    if tc_ko != tc_en:
+        f.append(("W", f"formatting tags differ: source {dict(tc_ko)} / English {dict(tc_en)}"))
+
+    # numbers
+    kn = Counter(ko_numbers(ko_v))
+    hard, soft = en_numbers(en_v)
+    hn, sn = Counter(hard), Counter(soft)
+    missing = []
+    for v, c in kn.items():
+        have = hn.get(v, 0) + sn.get(v, 0)
+        if have < c:
+            missing.extend([v] * (c - have))
+    if missing:
+        f.append(("W", f"numbers missing in the English: {', '.join(missing[:12])}"))
+    extra = [v for v, c in hn.items() if c > kn.get(v, 0) and v not in ("0",)]
+    if extra:
+        f.append(("I", f"numbers only in the English: {', '.join(extra[:12])}"))
+
+    # symbols
+    for ch in SYMBOLS:
+        a, b = ko_v.count(ch), en_v.count(ch)
+        if a > b:
+            f.append(("W", f"symbol '{ch}' appears {a}x in the source but {b}x in the English"))
+
+    # inequality words
+    en_low = " " + en_v.lower() + " "
+    for m in INEQ_RE.finditer(ko_v):
+        word = m.group(2)
+        ok_list, wrong_list = INEQ[word]
+        num = re.match(r"\d[\d,.]*", m.group(1)).group(0).rstrip(".,")
+        if not any(x in en_low for x in ok_list):
+            f.append(("W", f"'{m.group(0).strip()}' ({word}): no matching English expression found "
+                           f"(e.g. {ok_list[0]!r}{' / ' + ok_list[1] if len(ok_list) > 1 else ''})"))
+        else:
+            window = en_low
+            idx = en_low.find(num.replace(",", "")) if num else -1
+            if idx < 0 and num:
+                idx = en_low.find(num)
+            if idx >= 0:
+                window = en_low[max(0, idx - 40): idx + 40]
+            bad = [x for x in wrong_list if x in window and not any(o in window for o in ok_list)]
+            if bad:
+                f.append(("W", f"'{m.group(0).strip()}' ({word}) may have the wrong strictness: found {bad[0]!r}"))
+
+    # %p
+    n_pp = len(re.findall(r"%\s*p(?![a-z])", ko_v))
+    if n_pp:
+        n_en = len(re.findall(r"percentage[- ]points?|\bpp\b|\bp\.p\.", en_v, flags=re.I))
+        if n_en < n_pp:
+            f.append(("W", f"%p appears {n_pp}x but 'percentage point(s)' {n_en}x"))
+        if re.search(r"\d\s*%p\b", en_v):
+            f.append(("E", "'%p' left in the English (write 'percentage points')"))
+
+    # author-year citations written the Korean way
+    for m in KO_CITE_RE.finditer(ko_v):
+        a1, a2, etal, year = m.group(1), m.group(2), m.group(3), m.group(4)
+        a1_last = a1.split()[-1]
+        if etal:
+            pat = re.escape(a1_last) + r"\s+et\s+al\.?\s*,?\s*\(?\s*" + re.escape(year)
+            want = f"{a1_last} et al., {year}"
+        elif a2:
+            pat = re.escape(a1_last) + r"\s*(?:and|&)\s*" + re.escape(a2) + r"\s*,?\s*\(?\s*" + re.escape(year)
+            want = f"{a1_last} and {a2}, {year}"
+        else:
+            pat = re.escape(a1_last) + r"\s*,?\s*\(?\s*" + re.escape(year)
+            want = f"{a1_last}, {year}"
+        if not re.search(pat, en_v):
+            f.append(("W", f"citation '{m.group(0).strip()}' -> expected '{want}' (or the journal's style)"))
+    for m in KO_NAME_CITE_RE.finditer(ko_v):
+        f.append(("W", f"Korean-name citation '{m.group(0).strip()}': use the romanised name from the reference list"))
+
+    # citation keys / numeric citations / labels
+    for name, rx in (("Pandoc citation keys", PANDOC_KEY_RE), ("\\cite keys", TEX_CITE_RE)):
+        if rx is TEX_CITE_RE:
+            a = Counter(k.strip() for g in rx.findall(ko_v) for k in g.split(","))
+            b = Counter(k.strip() for g in rx.findall(en_v) for k in g.split(","))
+        else:
+            a = Counter(rx.findall(" ".join(re.findall(r"\[[^\]]*@[^\]]*\]", ko_v))))
+            b = Counter(rx.findall(" ".join(re.findall(r"\[[^\]]*@[^\]]*\]", en_v))))
+        if a != b:
+            f.append(("E", f"{name} differ: lost {sorted((a - b).elements())[:6]} / added {sorted((b - a).elements())[:6]}"))
+    a, b = Counter(NUM_CITE_RE.findall(ko_v)), Counter(NUM_CITE_RE.findall(en_v))
+    if a != b and (a or b):
+        f.append(("W", f"numeric citations differ: lost {sorted((a - b).elements())[:6]} / added {sorted((b - a).elements())[:6]}"))
+    a, b = Counter(TEX_KEYS_RE.findall(ko_v)), Counter(TEX_KEYS_RE.findall(en_v))
+    if a != b:
+        f.append(("E", f"\\label/\\ref keys differ: lost {sorted((a - b).elements())[:6]} / added {sorted((b - a).elements())[:6]}"))
+
+    # figure / table / equation / section numbers
+    for rx_ko, en_tpl, label in XREF:
+        for m in rx_ko.finditer(ko_v):
+            n = m.group(1)
+            if not re.search(en_tpl.format(n=re.escape(n)), en_v):
+                f.append(("W", f"cross-reference '{m.group(0)}' not found as {label} -> English label + {n}"))
+
+    # math
+    if fmt in ("md", "tex"):
+        a, b = Counter(math_spans(ko_v)), Counter(math_spans(en_v))
+        if a != b:
+            lost = list((a - b).elements())[:3]
+            f.append(("E", f"math changed or lost: {[x[:40] for x in lost]}"))
+        if fmt == "tex":
+            envs_a = re.findall(r"\\(begin|end)\{([^}]*)\}", ko_v)
+            envs_b = re.findall(r"\\(begin|end)\{([^}]*)\}", en_v)
+            if envs_a != envs_b:
+                f.append(("E", "LaTeX environments changed (\\begin/\\end sequence differs)"))
+            for tok in ("&", "\\\\", "\\caption", "\\includegraphics", "\\item"):
+                if ko_v.count(tok) != en_v.count(tok):
+                    f.append(("W", f"count of {tok!r} changed: {ko_v.count(tok)} -> {en_v.count(tok)}"))
+        if fmt == "md":
+            rows_a = [ln.count("|") for ln in ko.split("\n") if ln.lstrip().startswith("|")]
+            rows_b = [ln.count("|") for ln in en.split("\n") if ln.lstrip().startswith("|")]
+            if rows_a != rows_b:
+                f.append(("E", f"Markdown table structure changed: rows/pipes {rows_a} -> {rows_b}"))
+
+    # markers and links
+    for rx in MARKER_RES:
+        a, b = len(rx.findall(ko)), len(rx.findall(en))
+        if a != b:
+            f.append(("W", f"marker {rx.pattern!r}: {a} in the source, {b} in the English"))
+    a, b = Counter(URL_RE.findall(ko_v)), Counter(URL_RE.findall(en_v))
+    if a - b:
+        f.append(("E", f"links/DOIs/e-mails changed: {list((a - b).elements())[:3]}"))
+    return f
+
+
+def main(argv=None) -> int:
+    utf8_console()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("ko_seg")
+    ap.add_argument("en_seg", nargs="+")
+    ap.add_argument("-o", "--output", help="write a Markdown report here")
+    ap.add_argument("--only-translated", action="store_true", help="do not report segments that are still untranslated")
+    args = ap.parse_args(argv)
+
+    meta, ko, order = read_segfile(Path(args.ko_seg))
+    fmt = meta.get("format", "docx")
+    en = read_en_files([Path(p) for p in args.en_seg])
+    results: list[tuple[str, str, str]] = []
+    untranslated = []
+    for sid in order:
+        s = ko[sid]
+        e = en.get(sid)
+        if e is None:
+            if s["action"] == "translate":
+                untranslated.append(sid)
+            continue
+        if e["delete"] or "keep" in e["flags"]:
+            continue
+        for level, msg in check_segment(sid, s["text"], e["text"], fmt):
+            results.append((level, sid, msg))
+    unknown = [k for k in en if k not in ko]
+
+    counts = Counter(l for l, _, _ in results)
+    if untranslated and not args.only_translated:
+        counts["E"] += len(untranslated)
+    lines = [f"# Preservation check: {meta.get('source', '?')}", ""]
+    lines.append(f"- segments to translate: {sum(1 for i in order if ko[i]['action'] == 'translate')}")
+    lines.append(f"- English segments read: {len(en)} (deleted: {sum(1 for v in en.values() if v['delete'])})")
+    lines.append(f"- errors: {counts.get('E', 0)}, warnings: {counts.get('W', 0)}, info: {counts.get('I', 0)}")
+    if untranslated and not args.only_translated:
+        lines.append(f"- untranslated: {len(untranslated)} -> {', '.join(untranslated[:15])}{' ...' if len(untranslated) > 15 else ''}")
+    if unknown:
+        lines.append(f"- ids not in the source: {', '.join(unknown[:10])}")
+    lines.append("")
+    if results:
+        lines.append("| level | id | finding | source (start) |")
+        lines.append("|---|---|---|---|")
+        for level, sid, msg in sorted(results, key=lambda r: ({"E": 0, "W": 1, "I": 2}[r[0]], order.index(r[1]) if r[1] in order else 0)):
+            src = EN_TOKEN_RE.sub("", ko[sid]["text"]).replace("|", "/").replace("\n", " ")[:50]
+            lines.append(f"| {level} | {sid} | {msg.replace('|', '/')} | {src} |")
+    else:
+        lines.append("No findings.")
+    report = "\n".join(lines) + "\n"
+    if args.output:
+        Path(args.output).write_text(report, encoding="utf-8")
+        print(f"wrote {args.output}")
+    print("\n".join(lines[:8]))
+    shown = [r for r in results if r[0] != "I"][:25]
+    for level, sid, msg in shown:
+        print(f"  {level} {sid}: {msg}")
+    return 1 if counts.get("E", 0) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# ko-to-en-paper: standalone script (reads no other file of the skill).
 """doctor.py - check that this machine can run the ko-to-en-paper scripts."""
+from __future__ import annotations
+
 import platform
 import shutil
 import sys
@@ -19,8 +22,8 @@ def main() -> int:
         print("  [X] Python 3.8 or newer is required")
         ok = False
     try:
-        import lxml  # noqa: F401
-        print("  [OK] lxml (needed for .docx)")
+        import lxml
+        print("  [OK] lxml (needed for .docx and .hwpx)")
     except ImportError:
         print("  [X] lxml missing -> pip install lxml   (Windows: py -m pip install lxml)")
         ok = False
@@ -36,6 +39,6 @@ def main() -> int:
     print("ready" if ok else "fix the [X] items above")
     return 0 if ok else 1
 
-
 if __name__ == "__main__":
     sys.exit(main())
+

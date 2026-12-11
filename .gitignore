@@ -4,3 +4,4 @@ __pycache__/
 *-workspace/
 .DS_Store
 Thumbs.db
+dist/

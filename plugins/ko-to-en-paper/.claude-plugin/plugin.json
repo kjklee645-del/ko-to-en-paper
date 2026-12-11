@@ -1,8 +1,8 @@
 {
   "name": "ko-to-en-paper",
   "displayName": "Korean to English Paper Translator",
-  "version": "0.2.1",
-  "description": "Translates Korean academic manuscripts (Word, LaTeX, Markdown) into journal-ready English while keeping their formatting, then checks numbers, citations and terminology consistency. 한국어 학술 원고를 서식을 유지한 채 투고용 영어로 옮기고 숫자·인용·용어를 검사합니다.",
+  "version": "0.3.0",
+  "description": "Translates Korean academic manuscripts (Word, Hangul HWPX, LaTeX, Markdown) into journal-ready English while keeping their formatting, checks numbers, citations and terminology, reviews the meaning with a back-translation check, and builds point-by-point responses to reviewers. 한국어 학술 원고를 서식을 유지한 채 투고용 영어로 옮기고, 숫자·인용·용어 검사, 역번역 대조, 심사 의견 답변서 작성까지 돕습니다.",
   "author": {
     "name": "kjklee645-del",
     "url": "https://github.com/kjklee645-del"
@@ -16,7 +16,9 @@
     "korean",
     "manuscript",
     "docx",
-    "latex"
+    "hwpx",
+    "latex",
+    "peer-review"
   ],
   "icon": "./.claude-plugin/icon.png",
   "documentationUrl": "https://github.com/kjklee645-del/ko-to-en-paper#readme",
