@@ -95,7 +95,7 @@ python tools/check_skill.py         # 스킬 폴더 검사 (--zip PATH로 ZIP �
 
 ## 변경 내역
 
-- **0.3.0** (2026-12-11): 한글(.hwpx) 직접 처리, 역번역 대조, 심사 의견 답변서 추가. 스크립트를 파일마다 독립 실행되도록 나눔(`segments.py` → `docx_extract.py`·`docx_apply.py`·`seg_text.py`·`seg_tools.py`), 용어 흔들림 검사를 `term_drift.py`로 분리. 용어 검사 결과가 실행할 때마다 달라지던 문제, "Table ⟦1⟧." 같은 캡션을 띄어쓰기 오류로 잡던 문제를 고침. Windows에서 `*.seg.md` 같은 파일 이름 패턴을 스크립트가 직접 펼침.
+- **0.3.0** (2026-12-11): 한글(.hwpx) 직접 처리, 역번역 대조, 심사 의견 답변서 추가. 스크립트를 파일마다 독립 실행되도록 나눔(`segments.py` → `docx_extract.py`·`docx_apply.py`·`seg_text.py`·`seg_tools.py`), 용어 흔들림 검사를 `term_drift.py`로 분리. 용어 검사 결과가 실행할 때마다 달라지던 문제, "Table ⟦1⟧." 같은 캡션을 띄어쓰기 오류로 잡던 문제를 고침. Windows에서 `*.seg.md` 같은 파일 이름 패턴을 스크립트가 직접 펼침. 한글 처리는 직접 만든 시험 파일로 검증했으니, 실제 한글 문서에서 문제가 생기면 [이슈](https://github.com/kjklee645-del/ko-to-en-paper/issues)로 알려 주세요.
 - **0.2.1** (2026-12-09): 플러그인 디렉터리용 패키지.
 - **0.2** : 용어 일관성 검사(`check_terms.py`), 용어 일괄 바꾸기, 영문 초안 용어 점검.
 
