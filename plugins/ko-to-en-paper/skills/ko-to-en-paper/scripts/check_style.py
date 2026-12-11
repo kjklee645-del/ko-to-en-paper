@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# ko-to-en-paper: standalone script (reads no other file of the skill).
 """
 check_style.py - style checks on the English side of a translation.
 
@@ -20,96 +21,118 @@ Terminology consistency is checked by check_terms.py. The script only points; de
 from __future__ import annotations
 
 import argparse
+import glob
 import re
 import sys
 from collections import Counter, OrderedDict
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from segments import EN_TOKEN_RE, read_en_files, read_segfile, utf8_console  # noqa: E402
 
-UK_US = {
-    "behaviour": "behavior", "behaviours": "behaviors", "behavioural": "behavioral", "colour": "color",
-    "colours": "colors", "favour": "favor", "favourable": "favorable", "honour": "honor", "labour": "labor",
-    "neighbour": "neighbor", "neighbouring": "neighboring", "neighbourhood": "neighborhood", "odour": "odor",
-    "vapour": "vapor", "rigour": "rigor", "endeavour": "endeavor", "humour": "humor", "flavour": "flavor",
-    "harbour": "harbor", "tumour": "tumor", "centre": "center", "centres": "centers", "centred": "centered",
-    "fibre": "fiber", "litre": "liter", "litres": "liters", "metre": "meter", "metres": "meters",
-    "kilometre": "kilometer", "kilometres": "kilometers", "centimetre": "centimeter", "millimetre": "millimeter",
-    "theatre": "theater", "calibre": "caliber", "manoeuvre": "maneuver", "manoeuvres": "maneuvers",
-    "modelling": "modeling", "modelled": "modeled", "labelling": "labeling", "labelled": "labeled",
-    "travelling": "traveling", "travelled": "traveled", "traveller": "traveler", "travellers": "travelers",
-    "cancelled": "canceled", "cancelling": "canceling", "signalling": "signaling", "signalled": "signaled",
-    "fuelled": "fueled", "levelled": "leveled", "channelled": "channeled", "tunnelling": "tunneling",
-    "totalled": "totaled", "counselling": "counseling", "marshalling": "marshaling", "enrolment": "enrollment",
-    "fulfil": "fulfill", "fulfils": "fulfills", "skilful": "skillful", "instalment": "installment",
-    "programme": "program", "programmes": "programs", "aluminium": "aluminum", "grey": "gray",
-    "judgement": "judgment", "judgements": "judgments", "acknowledgement": "acknowledgment",
-    "acknowledgements": "acknowledgments", "ageing": "aging", "artefact": "artifact", "artefacts": "artifacts",
-    "catalogue": "catalog", "analogue": "analog", "sceptical": "skeptical", "defence": "defense",
-    "licence": "license", "offence": "offense", "practise": "practice", "whilst": "while", "amongst": "among",
-    "learnt": "learned", "spelt": "spelled", "burnt": "burned", "dreamt": "dreamed", "tyre": "tire",
-    "tyres": "tires", "kerb": "curb", "mould": "mold", "storey": "story", "storeys": "stories",
-    "draught": "draft", "aeroplane": "airplane", "anaesthesia": "anesthesia", "haemoglobin": "hemoglobin",
-    "paediatric": "pediatric", "oesophagus": "esophagus", "foetus": "fetus", "leukaemia": "leukemia",
-    "encyclopaedia": "encyclopedia", "towards": "toward", "afterwards": "afterward", "focussed": "focused",
-    "focussing": "focusing", "cheque": "check", "plough": "plow", "pyjamas": "pajamas", "jewellery": "jewelry",
-}
-ISE_OK = set("""advise advised advises advising arise arises arising arose comprise comprised comprises comprising
-compromise compromised compromises concise demise despise devise devised devises devising disguise enterprise
-enterprises excise exercise exercised exercises expertise franchise improvise improvised incise merchandise noise
-noises otherwise paradise poise praise praised precise premise premises promise promised promises raise raised
-raises raising revise revised revises revising rise rises rising supervise supervised supervises supervising
-surmise surprise surprised surprises surprising televise treatise wise likewise clockwise anticlockwise
-counterclockwise advertise advertised advertising chastise apprise reprise cruise bruise guise turquoise tortoise
-porpoise valise appraise sunrise imprecise noisy anise mortise circumcise""".split())
-YSE_RE = re.compile(r"\b(analys|paralys|catalys|dialys|hydrolys|electrolys)(e|ed|ing)\b", re.I)
-ISE_RE = re.compile(r"\b([A-Za-z]{3,})is(e|es|ed|ing|ation|ations|er|ers)\b")
+HEADER_RE = re.compile(r"^@@ (\S+)(.*)$")
 
-PHRASES = [
-    (r"\bit (?:is|was) (?:judged|considered|thought|deemed|determined) that\b", "calque of '~로 판단된다/사료된다': use 'suggests', 'indicates' or state the finding"),
-    (r"\bthrough this,", "calque of '이를 통해': 'This allows ...', 'As a result, ...'"),
-    (r"\bthrough this (?:study|research|paper|analysis)\b", "calque of '이를 통해/본 연구를 통해': 'This study shows ...'"),
-    (r"\bin the case of\b", "calque of '~의 경우': 'for', 'when', 'in'"),
-    (r"\bas a result of (?:the )?(?:analysis|analyses|the experiment)", "calque of '분석 결과': 'The analysis showed ...'"),
-    (r"\bhas (?:a|the) limitation (?:in )?that\b", "calque of '~라는 한계가 있다': 'is limited in that ...', 'cannot ...'"),
-    (r"\butili[sz](?:e|es|ed|ing|ation)\b", "'use' is usually enough"),
-    (r"\b(?:carried out|performed|conducted) (?:an? |the )?(?:analysis|analyses|evaluation|comparison|investigation)\b", "prefer the verb: 'analyzed', 'evaluated', 'compared'"),
-    (r"\bmeaningful\b", "calque of '의미 있는': 'notable', 'substantial', 'informative' ('significant' only for statistics)"),
-    (r"\betc\.?", "calque of '등': list the items or use 'such as ... and ...'"),
-    (r"\band so on\b", "calque of '등': list the items"),
-    (r"\bthe reason is because\b", "'because ...' or 'The reason is that ...'"),
-    (r"\b(?:firstly|secondly|thirdly)\b", "US style: 'First', 'Second', 'Third'"),
-    (r"\bin this (?:study|paper), we\b", "'In this study, we' + 'this study' nearby is redundant; pick one subject"),
-    (r"\bwas (?:confirmed|identified) that\b", "calque of '~임을 확인하였다': 'We found that ...', 'The results show that ...'"),
-    (r"\bit can be (?:seen|confirmed|known|found) that\b", "calque of '~임을 알 수 있다': 'The results show that ...'"),
-    (r"\bin order to\b", "'to' is usually enough"),
-    (r"\bdelv(?:e|es|ed|ing)\b", "AI-sounding: 'examine', 'study'"),
-    (r"\b(?:crucial|pivotal)\b", "AI-sounding: 'important', 'key', or say why it matters"),
-    (r"\bunderscor(?:e|es|ed|ing)\b", "AI-sounding: 'show', 'highlight'"),
-    (r"\bit is worth noting\b", "AI-sounding: state the point directly"),
-    (r"\bin the realm of\b", "AI-sounding: 'in'"),
-    (r"\bplays? an? (?:vital|crucial|pivotal|key) role\b", "AI-sounding: say what it does"),
-    (r"\b(?:seamless(?:ly)?|groundbreaking|multifaceted|intricate|meticulous(?:ly)?|testament to|paving the way|shed(?:s|ding)? light)\b", "AI-sounding word"),
-    (r"\bleverag(?:e|es|ed|ing)\b", "'use', 'exploit', 'build on'"),
-]
-SENT_START = [
-    (r"(?:^|(?<=[.!?]\s))Also,", "sentence-initial 'Also,' is weak; 'In addition,' or restructure"),
-    (r"(?:^|(?<=[.!?]\s))And\b", "sentence-initial 'And'"),
-    (r"(?:^|(?<=[.!?]\s))But\b", "sentence-initial 'But' (informal for most journals)"),
-]
-ABBR_DEF_RE = re.compile(r"([A-Za-z][A-Za-z\-–/’' ]{2,90}?)\s*\(([A-Z][A-Za-z0-9\-]*[A-Z0-9](?:s)?)\)")
-ABBR_USE_RE = re.compile(r"(?<![\w-])([A-Z][A-Z0-9\-]*[A-Z0-9])s?(?![\w-])")
-ABBR_SKIP = set("""I II III IV V VI VII VIII IX X USA UK EU US OK AM PM DOI ISBN URL PDF ID TBD TBV TODO RESULT PENDING
-Fig Figs Eq Eqs No Vol Sec Ch HTTP HTTPS GPS AI IEEE ACM SAE ASCE ISO IEC ANSI ORCID CRediT""".split())
+ATTR_RE = re.compile(r'(\w[\w-]*)=("([^"]*)"|\S+)')
+
+EN_TOKEN_RE = re.compile(r"⟦(\d+)⟧|⟨(/?)(b|i|u|sup|sub|s\d+)⟩")
+
+def utf8_console() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+def parse_header_rest(rest: str) -> tuple[list[str], dict]:
+    words, attrs = [], {}
+    pos = 0
+    rest = rest.strip()
+    while pos < len(rest):
+        m = ATTR_RE.match(rest, pos)
+        if m:
+            attrs[m.group(1)] = m.group(3) if m.group(3) is not None else m.group(2)
+            pos = m.end()
+        else:
+            nxt = rest.find(" ", pos)
+            if nxt == -1:
+                nxt = len(rest)
+            words.append(rest[pos:nxt])
+            pos = nxt
+        while pos < len(rest) and rest[pos] == " ":
+            pos += 1
+    return words, attrs
+
+def read_segfile(path: Path) -> tuple[dict, dict, list[str]]:
+    meta: dict = {}
+    segs: dict = {}
+    order: list[str] = []
+    cur = None
+    buf: list[str] = []
+
+    def finish():
+        if cur is None:
+            return
+        while buf and buf[-1].strip() == "":
+            buf.pop()
+        lines = [ln[1:] if ln.startswith("\\@@ ") else ln for ln in buf]
+        cur["text"] = "\n".join(lines)
+        if cur["id"] not in segs:
+            order.append(cur["id"])
+        segs[cur["id"]] = cur
+
+    with open(path, encoding="utf-8-sig") as f:
+        for raw in f:
+            line = raw.rstrip("\n").rstrip("\r")
+            if line.startswith("<!-- ko-to-en-paper segments"):
+                for part in line.strip("<!-> ").split("|"):
+                    if "=" in part:
+                        k, v = part.strip().split("=", 1)
+                        meta[k.strip()] = v.strip()
+                continue
+            if cur is None and line.startswith("<!--"):
+                continue
+            m = HEADER_RE.match(line)
+            if m:
+                finish()
+                words, attrs = parse_header_rest(m.group(2))
+                flags = [w for w in words if w]
+                cur = {
+                    "id": m.group(1),
+                    "flags": flags,
+                    "attrs": attrs,
+                    "delete": any(w.upper() == "DELETE" for w in flags),
+                    "action": next((w for w in flags if w in ("translate", "keep")), ""),
+                    "lang": next((w for w in flags if w in ("ko", "en", "mixed", "none")), ""),
+                }
+                buf = []
+                continue
+            if cur is not None:
+                buf.append(line)
+    finish()
+    return meta, segs, order
+
+def expand_paths(paths: list) -> list:
+    out = []
+    for p in paths:
+        p = Path(p)
+        if not p.exists() and any(ch in str(p) for ch in "*?["):
+            hits = sorted(Path(x) for x in glob.glob(str(p)))
+            if hits:
+                out += hits
+                continue
+        out.append(p)
+    return out
+
+def read_en_files(paths: list[Path]) -> dict:
+    merged: dict = {}
+    for p in expand_paths(paths):
+        _, segs, _ = read_segfile(p)
+        merged.update(segs)
+    return merged
 
 
 def strip(text: str) -> str:
     return EN_TOKEN_RE.sub("", text)
 
-
 def prose(text: str, fmt: str) -> str:
-    """Visible prose only: no ⟦n⟧/⟨tags⟩, math, citation keys, LaTeX commands or table cells."""
     t = strip(text)
     if fmt in ("tex", "md"):
         t = re.sub(r"\$\$.+?\$\$", "X", t, flags=re.S)
@@ -124,15 +147,12 @@ def prose(text: str, fmt: str) -> str:
             t = "\n".join(ln for ln in t.split("\n") if not ln.lstrip().startswith("|"))
     return t
 
-
 def sentences(text: str) -> list[str]:
     t = re.sub(r"\b(e\.g|i\.e|et al|Fig|Figs|Eq|Eqs|No|Vol|vs|cf|approx|ca)\.", lambda m: m.group(0).replace(".", "§"), text)
     parts = re.split(r"(?<=[.!?])\s+(?=[A-Z(\[])", t)
     return [p.replace("§", ".") for p in parts if p.strip()]
 
-
 def find_sections(order: list[str], texts: dict, fmt: str) -> dict:
-    """Return ids belonging to abstract / highlights / keywords (best effort)."""
     sec = {"abstract": [], "highlights": [], "keywords": []}
     mode = None
     for sid in order:
@@ -165,6 +185,88 @@ def find_sections(order: list[str], texts: dict, fmt: str) -> dict:
             sec[mode].append(sid)
     return sec
 
+
+UK_US = {
+    "behaviour": "behavior", "behaviours": "behaviors", "behavioural": "behavioral", "colour": "color",
+    "colours": "colors", "favour": "favor", "favourable": "favorable", "honour": "honor", "labour": "labor",
+    "neighbour": "neighbor", "neighbouring": "neighboring", "neighbourhood": "neighborhood", "odour": "odor",
+    "vapour": "vapor", "rigour": "rigor", "endeavour": "endeavor", "humour": "humor", "flavour": "flavor",
+    "harbour": "harbor", "tumour": "tumor", "centre": "center", "centres": "centers", "centred": "centered",
+    "fibre": "fiber", "litre": "liter", "litres": "liters", "metre": "meter", "metres": "meters",
+    "kilometre": "kilometer", "kilometres": "kilometers", "centimetre": "centimeter", "millimetre": "millimeter",
+    "theatre": "theater", "calibre": "caliber", "manoeuvre": "maneuver", "manoeuvres": "maneuvers",
+    "modelling": "modeling", "modelled": "modeled", "labelling": "labeling", "labelled": "labeled",
+    "travelling": "traveling", "travelled": "traveled", "traveller": "traveler", "travellers": "travelers",
+    "cancelled": "canceled", "cancelling": "canceling", "signalling": "signaling", "signalled": "signaled",
+    "fuelled": "fueled", "levelled": "leveled", "channelled": "channeled", "tunnelling": "tunneling",
+    "totalled": "totaled", "counselling": "counseling", "marshalling": "marshaling", "enrolment": "enrollment",
+    "fulfil": "fulfill", "fulfils": "fulfills", "skilful": "skillful", "instalment": "installment",
+    "programme": "program", "programmes": "programs", "aluminium": "aluminum", "grey": "gray",
+    "judgement": "judgment", "judgements": "judgments", "acknowledgement": "acknowledgment",
+    "acknowledgements": "acknowledgments", "ageing": "aging", "artefact": "artifact", "artefacts": "artifacts",
+    "catalogue": "catalog", "analogue": "analog", "sceptical": "skeptical", "defence": "defense",
+    "licence": "license", "offence": "offense", "practise": "practice", "whilst": "while", "amongst": "among",
+    "learnt": "learned", "spelt": "spelled", "burnt": "burned", "dreamt": "dreamed", "tyre": "tire",
+    "tyres": "tires", "kerb": "curb", "mould": "mold", "storey": "story", "storeys": "stories",
+    "draught": "draft", "aeroplane": "airplane", "anaesthesia": "anesthesia", "haemoglobin": "hemoglobin",
+    "paediatric": "pediatric", "oesophagus": "esophagus", "foetus": "fetus", "leukaemia": "leukemia",
+    "encyclopaedia": "encyclopedia", "towards": "toward", "afterwards": "afterward", "focussed": "focused",
+    "focussing": "focusing", "cheque": "check", "plough": "plow", "pyjamas": "pajamas", "jewellery": "jewelry",
+}
+
+ISE_OK = set("""advise advised advises advising arise arises arising arose comprise comprised comprises comprising
+compromise compromised compromises concise demise despise devise devised devises devising disguise enterprise
+enterprises excise exercise exercised exercises expertise franchise improvise improvised incise merchandise noise
+noises otherwise paradise poise praise praised precise premise premises promise promised promises raise raised
+raises raising revise revised revises revising rise rises rising supervise supervised supervises supervising
+surmise surprise surprised surprises surprising televise treatise wise likewise clockwise anticlockwise
+counterclockwise advertise advertised advertising chastise apprise reprise cruise bruise guise turquoise tortoise
+porpoise valise appraise sunrise imprecise noisy anise mortise circumcise""".split())
+
+YSE_RE = re.compile(r"\b(analys|paralys|catalys|dialys|hydrolys|electrolys)(e|ed|ing)\b", re.I)
+
+ISE_RE = re.compile(r"\b([A-Za-z]{3,})is(e|es|ed|ing|ation|ations|er|ers)\b")
+
+PHRASES = [
+    (r"\bit (?:is|was) (?:judged|considered|thought|deemed|determined) that\b", "calque of '~로 판단된다/사료된다': use 'suggests', 'indicates' or state the finding"),
+    (r"\bthrough this,", "calque of '이를 통해': 'This allows ...', 'As a result, ...'"),
+    (r"\bthrough this (?:study|research|paper|analysis)\b", "calque of '이를 통해/본 연구를 통해': 'This study shows ...'"),
+    (r"\bin the case of\b", "calque of '~의 경우': 'for', 'when', 'in'"),
+    (r"\bas a result of (?:the )?(?:analysis|analyses|the experiment)", "calque of '분석 결과': 'The analysis showed ...'"),
+    (r"\bhas (?:a|the) limitation (?:in )?that\b", "calque of '~라는 한계가 있다': 'is limited in that ...', 'cannot ...'"),
+    (r"\butili[sz](?:e|es|ed|ing|ation)\b", "'use' is usually enough"),
+    (r"\b(?:carried out|performed|conducted) (?:an? |the )?(?:analysis|analyses|evaluation|comparison|investigation)\b", "prefer the verb: 'analyzed', 'evaluated', 'compared'"),
+    (r"\bmeaningful\b", "calque of '의미 있는': 'notable', 'substantial', 'informative' ('significant' only for statistics)"),
+    (r"\betc\.?", "calque of '등': list the items or use 'such as ... and ...'"),
+    (r"\band so on\b", "calque of '등': list the items"),
+    (r"\bthe reason is because\b", "'because ...' or 'The reason is that ...'"),
+    (r"\b(?:firstly|secondly|thirdly)\b", "US style: 'First', 'Second', 'Third'"),
+    (r"\bin this (?:study|paper), we\b", "'In this study, we' + 'this study' nearby is redundant; pick one subject"),
+    (r"\bwas (?:confirmed|identified) that\b", "calque of '~임을 확인하였다': 'We found that ...', 'The results show that ...'"),
+    (r"\bit can be (?:seen|confirmed|known|found) that\b", "calque of '~임을 알 수 있다': 'The results show that ...'"),
+    (r"\bin order to\b", "'to' is usually enough"),
+    (r"\bdelv(?:e|es|ed|ing)\b", "AI-sounding: 'examine', 'study'"),
+    (r"\b(?:crucial|pivotal)\b", "AI-sounding: 'important', 'key', or say why it matters"),
+    (r"\bunderscor(?:e|es|ed|ing)\b", "AI-sounding: 'show', 'highlight'"),
+    (r"\bit is worth noting\b", "AI-sounding: state the point directly"),
+    (r"\bin the realm of\b", "AI-sounding: 'in'"),
+    (r"\bplays? an? (?:vital|crucial|pivotal|key) role\b", "AI-sounding: say what it does"),
+    (r"\b(?:seamless(?:ly)?|groundbreaking|multifaceted|intricate|meticulous(?:ly)?|testament to|paving the way|shed(?:s|ding)? light)\b", "AI-sounding word"),
+    (r"\bleverag(?:e|es|ed|ing)\b", "'use', 'exploit', 'build on'"),
+]
+
+SENT_START = [
+    (r"(?:^|(?<=[.!?]\s))Also,", "sentence-initial 'Also,' is weak; 'In addition,' or restructure"),
+    (r"(?:^|(?<=[.!?]\s))And\b", "sentence-initial 'And'"),
+    (r"(?:^|(?<=[.!?]\s))But\b", "sentence-initial 'But' (informal for most journals)"),
+]
+
+ABBR_DEF_RE = re.compile(r"([A-Za-z][A-Za-z\-–/’' ]{2,90}?)\s*\(([A-Z][A-Za-z0-9\-]*[A-Z0-9](?:s)?)\)")
+
+ABBR_USE_RE = re.compile(r"(?<![\w-])([A-Z][A-Z0-9\-]*[A-Z0-9])s?(?![\w-])")
+
+ABBR_SKIP = set("""I II III IV V VI VII VIII IX X USA UK EU US OK AM PM DOI ISBN URL PDF ID TBD TBV TODO RESULT PENDING
+Fig Figs Eq Eqs No Vol Sec Ch HTTP HTTPS GPS AI IEEE ACM SAE ASCE ISO IEC ANSI ORCID CRediT""".split())
 
 def main(argv=None) -> int:
     utf8_console()
@@ -210,7 +312,6 @@ def main(argv=None) -> int:
                 texts.pop(sid)
     findings: list[tuple[str, str, str]] = []
 
-    # spelling
     if args.spelling == "us":
         table = UK_US
     else:
@@ -232,7 +333,6 @@ def main(argv=None) -> int:
             for m in YSE_RE.finditer(s):
                 findings.append(("spelling", sid, f"'{m.group(0)}' -> '{m.group(1)[:-2]}yz{m.group(2)}'"))
 
-    # phrases
     for sid, t in texts.items():
         s = prose(t, fmt)
         for pat, note in PHRASES:
@@ -242,7 +342,6 @@ def main(argv=None) -> int:
             for m in re.finditer(pat, s):
                 findings.append(("phrase", sid, f"'{m.group(0)}': {note}"))
 
-    # formatting conventions
     unit_re = re.compile(r"\b\d+(?:\.\d+)?(km/h|km|m/s²|m/s|ms|dB\(A\)|dBA|dB|Hz|kHz|kg|veh/h|vph|min|mm|cm|GB|MB)\b")
     da, dba = 0, 0
     for sid, t in texts.items():
@@ -259,8 +358,9 @@ def main(argv=None) -> int:
             findings.append(("format", sid, f"'{m.group(0)}': US style puts a comma after {m.group(0)}"))
         for m in re.finditer(r"\bet al(?!\.)\b", s):
             findings.append(("format", sid, "'et al' needs a period: 'et al.'"))
-        for m in re.finditer(r"\s+[,.;:](?=\s|$)", s):
-            findings.append(("format", sid, f"space before punctuation near '{s[max(0, m.start() - 12):m.end() + 1].strip()}'"))
+        s_obj = prose(re.sub(r"⟦\d+⟧", "X", t), fmt)
+        for m in re.finditer(r"\s+[,.;:](?=\s|$)", s_obj):
+            findings.append(("format", sid, f"space before punctuation near '{s_obj[max(0, m.start() - 12):m.end() + 1].strip()}'"))
         for m in re.finditer(r"[a-z][,;][A-Za-z]", s):
             findings.append(("format", sid, f"missing space after punctuation: '{m.group(0)}'"))
         da += len(re.findall(r"dB\(A\)", s))
@@ -268,10 +368,9 @@ def main(argv=None) -> int:
     if da and dba:
         findings.append(("format", "-", f"mixed 'dB(A)' ({da}x) and 'dBA' ({dba}x): choose one"))
 
-    # sections, lengths
     sec = find_sections(list(texts.keys()), texts, fmt)
     abstract_text = " ".join(prose(texts[s], fmt) for s in sec["abstract"])
-    abstract_words = len(abstract_text.split()) if abstract_text else 0  # counted like Word (whitespace)
+    abstract_words = len(abstract_text.split()) if abstract_text else 0
     if args.abstract_max and abstract_words > args.abstract_max:
         findings.append(("length", "abstract", f"{abstract_words} words (limit {args.abstract_max})"))
     for sid in sec["highlights"]:
@@ -286,10 +385,9 @@ def main(argv=None) -> int:
         if args.keywords_max and len(items) > args.keywords_max:
             findings.append(("length", sec["keywords"][0], f"{len(items)} keywords (limit {args.keywords_max})"))
 
-    # sentences
     lengths = []
     for sid, t in texts.items():
-        if fmt == "docx" and ko_segs.get(sid, {}).get("attrs", {}).get("where") == "table":
+        if fmt in ("docx", "hwpx") and ko_segs.get(sid, {}).get("attrs", {}).get("where") == "table":
             continue
         for snt in sentences(prose(t, fmt)):
             n = len(snt.split())
@@ -297,7 +395,6 @@ def main(argv=None) -> int:
             if n > args.long_sentence:
                 findings.append(("sentence", sid, f"{n} words: '{snt[:70]}...'"))
 
-    # abbreviations
     abstract_ids = set(sec["abstract"])
     defs = {"abstract": {}, "body": {}}
     first_use = {"abstract": {}, "body": {}}
@@ -339,7 +436,6 @@ def main(argv=None) -> int:
         if body_uses[ab] <= 1:
             findings.append(("abbrev", ids[0], f"{ab}: defined but used only once in the body; spell it out instead"))
 
-    # report
     cats = Counter(c for c, _, _ in findings)
     lines = ["# Style check", ""]
     lines.append(f"- spelling: {args.spelling.upper()}; segments checked: {len(texts)}")
@@ -365,6 +461,6 @@ def main(argv=None) -> int:
         print(f"  ... {len(findings) - 30} more in the report")
     return 0
 
-
 if __name__ == "__main__":
     sys.exit(main())
+

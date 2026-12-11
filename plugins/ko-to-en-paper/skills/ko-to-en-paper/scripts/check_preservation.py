@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# ko-to-en-paper: standalone script (reads no other file of the skill).
 """
 check_preservation.py - compare Korean source segments with their English
 translation and flag anything that was lost or changed in meaning.
@@ -21,19 +22,121 @@ Exit status 1 when there is at least one E.
 from __future__ import annotations
 
 import argparse
+import glob
 import re
 import sys
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from segments import EN_TOKEN_RE, HANGUL_RE, read_en_files, read_segfile, utf8_console  # noqa: E402
 
-# ---------------------------------------------------------------- numbers
+HANGUL_RE = re.compile(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3]")
+
+HEADER_RE = re.compile(r"^@@ (\S+)(.*)$")
+
+ATTR_RE = re.compile(r'(\w[\w-]*)=("([^"]*)"|\S+)')
+
+EN_TOKEN_RE = re.compile(r"⟦(\d+)⟧|⟨(/?)(b|i|u|sup|sub|s\d+)⟩")
+
+def utf8_console() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+def parse_header_rest(rest: str) -> tuple[list[str], dict]:
+    words, attrs = [], {}
+    pos = 0
+    rest = rest.strip()
+    while pos < len(rest):
+        m = ATTR_RE.match(rest, pos)
+        if m:
+            attrs[m.group(1)] = m.group(3) if m.group(3) is not None else m.group(2)
+            pos = m.end()
+        else:
+            nxt = rest.find(" ", pos)
+            if nxt == -1:
+                nxt = len(rest)
+            words.append(rest[pos:nxt])
+            pos = nxt
+        while pos < len(rest) and rest[pos] == " ":
+            pos += 1
+    return words, attrs
+
+def read_segfile(path: Path) -> tuple[dict, dict, list[str]]:
+    meta: dict = {}
+    segs: dict = {}
+    order: list[str] = []
+    cur = None
+    buf: list[str] = []
+
+    def finish():
+        if cur is None:
+            return
+        while buf and buf[-1].strip() == "":
+            buf.pop()
+        lines = [ln[1:] if ln.startswith("\\@@ ") else ln for ln in buf]
+        cur["text"] = "\n".join(lines)
+        if cur["id"] not in segs:
+            order.append(cur["id"])
+        segs[cur["id"]] = cur
+
+    with open(path, encoding="utf-8-sig") as f:
+        for raw in f:
+            line = raw.rstrip("\n").rstrip("\r")
+            if line.startswith("<!-- ko-to-en-paper segments"):
+                for part in line.strip("<!-> ").split("|"):
+                    if "=" in part:
+                        k, v = part.strip().split("=", 1)
+                        meta[k.strip()] = v.strip()
+                continue
+            if cur is None and line.startswith("<!--"):
+                continue
+            m = HEADER_RE.match(line)
+            if m:
+                finish()
+                words, attrs = parse_header_rest(m.group(2))
+                flags = [w for w in words if w]
+                cur = {
+                    "id": m.group(1),
+                    "flags": flags,
+                    "attrs": attrs,
+                    "delete": any(w.upper() == "DELETE" for w in flags),
+                    "action": next((w for w in flags if w in ("translate", "keep")), ""),
+                    "lang": next((w for w in flags if w in ("ko", "en", "mixed", "none")), ""),
+                }
+                buf = []
+                continue
+            if cur is not None:
+                buf.append(line)
+    finish()
+    return meta, segs, order
+
+def expand_paths(paths: list) -> list:
+    out = []
+    for p in paths:
+        p = Path(p)
+        if not p.exists() and any(ch in str(p) for ch in "*?["):
+            hits = sorted(Path(x) for x in glob.glob(str(p)))
+            if hits:
+                out += hits
+                continue
+        out.append(p)
+    return out
+
+def read_en_files(paths: list[Path]) -> dict:
+    merged: dict = {}
+    for p in expand_paths(paths):
+        _, segs, _ = read_segfile(p)
+        merged.update(segs)
+    return merged
+
 
 KO_UNIT = {"조": 10 ** 12, "억": 10 ** 8, "천만": 10 ** 7, "백만": 10 ** 6, "만": 10 ** 4, "천": 10 ** 3}
+
 KO_NUM_RE = re.compile(r"(\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(천만|백만|조|억|만(?!큼|족|약|일)|천(?!분)))?")
+
 EN_WORDS = {
     "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
     "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
@@ -46,10 +149,12 @@ EN_WORDS = {
     "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
     "both": 2, "pair": 2,
 }
-EN_SCALE = {"thousand": 1e3, "million": 1e6, "billion": 1e9, "trillion": 1e12}
-EN_NUM_RE = re.compile(r"(\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(thousand|million|billion|trillion)\b)?")
-EN_WORD_RE = re.compile(r"\b(" + "|".join(EN_WORDS) + r")\b", re.I)
 
+EN_SCALE = {"thousand": 1e3, "million": 1e6, "billion": 1e9, "trillion": 1e12}
+
+EN_NUM_RE = re.compile(r"(\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(thousand|million|billion|trillion)\b)?")
+
+EN_WORD_RE = re.compile(r"\b(" + "|".join(EN_WORDS) + r")\b", re.I)
 
 def norm(v) -> str:
     try:
@@ -61,14 +166,12 @@ def norm(v) -> str:
         s = s.rstrip("0").rstrip(".")
     return s
 
-
 def plain(text: str) -> str:
     text = EN_TOKEN_RE.sub(" ", text)
     text = re.sub(r"\\(?:label|ref|eqref|cite[a-zA-Z]*|includegraphics|url|href|bibliography\w*)\*?(\[[^\]]*\])*\{[^}]*\}", " ", text)
     text = re.sub(r"\[@[^\]]*\]|@[A-Za-z][\w:.\-]*", " ", text)
     text = re.sub(r"https?://\S+|10\.\d{4,9}/\S+", " ", text)
     return text
-
 
 def ko_numbers(text: str) -> list[str]:
     t = plain(text)
@@ -106,7 +209,6 @@ def ko_numbers(text: str) -> list[str]:
         i += 1
     return out
 
-
 def en_numbers(text: str) -> tuple[list[str], list[str]]:
     t = plain(text)
     hard = []
@@ -119,9 +221,8 @@ def en_numbers(text: str) -> tuple[list[str], list[str]]:
     return hard, soft
 
 
-# ---------------------------------------------------------------- patterns
-
 SYMBOLS = "±∓≤≥≦≧×÷°′″‰√∑∏∫∞≈≃≅≠≡∝∈∉⊂→←↔⇒⇔∀∃∂∇μΩαβγδεζηθικλνξπρστυφχψωΓΔΘΛΞΠΣΦΨ"
+
 INEQ = {
     "이상": (["or more", "or higher", "or greater", "or larger", "or longer", "or above", "and above",
              "and over", "at least", "≥", "no less than", "no fewer than", "minimum of", "not less than"],
@@ -135,13 +236,17 @@ INEQ = {
             ["or less", "at most", "≤", "or lower", "or fewer", "up to"]),
     "이내": (["within", "up to", "at most", "≤", "no more than", "or less", "not exceeding"], []),
 }
+
 INEQ_RE = re.compile(r"(\d[\d,.]*\s*(?:%p|%|[A-Za-z/()°]+|[가-힣]{0,3})?\s*)(이상|이하|초과|미만|이내)")
+
 KO_CITE_RE = re.compile(
     r"([A-Z][A-Za-z'’\-]+(?:\s[A-Z][A-Za-z'’\-]+)?)"
     r"(?:\s*(?:·|‧|∙|・|와|과|및|&)\s*([A-Z][A-Za-z'’\-]+))?"
     r"(\s*(?:등|외))?\s*[,，]\s*((?:19|20)\d{2}[a-z]?)"
 )
+
 KO_NAME_CITE_RE = re.compile(r"([가-힣]{2,4})\s*(?:외|등)(?:\s*\d인)?\s*[,，(]?\s*((?:19|20)\d{2}[a-z]?)")
+
 XREF = [
     (re.compile(r"그림\s*(\d+[a-z]?)"), r"(?:Fig\.|Figs\.|Figure|Figures)\s*(?:[\dA-Za-z(),–\-\s]|and)*?\b{n}\b", "그림"),
     (re.compile(r"표\s*(\d+)"), r"(?:Table|Tables)\s*(?:[\dA-Za-z(),–\-\s]|and)*?\b{n}\b", "표"),
@@ -149,16 +254,21 @@ XREF = [
     (re.compile(r"부록\s*([A-Z0-9]+)"), r"Appendix\s*{n}\b", "부록"),
     (re.compile(r"(\d+(?:\.\d+)*)\s*(?:장|절)"), r"(?:Section|Sections|Chapter|Sec\.)\s*{n}\b", "절"),
 ]
+
 MARKER_RES = [
     re.compile(r"\[TBD[^\]]*\]"), re.compile(r"\[RESULT PENDING[^\]]*\]"), re.compile(r"\[TBV\]"),
     re.compile(r"\\todo\{"), re.compile(r"\\note\{"), re.compile(r"\bTODO\b"),
 ]
-URL_RE = re.compile(r"https?://[^\s)\]}>\"']+|10\.\d{4,9}/[^\s)\]}>\"']+|[\w.+-]+@[\w-]+\.[\w.]+")
-PANDOC_KEY_RE = re.compile(r"@([A-Za-z0-9_][\w:.#$%&\-+?<>~/]*)")
-TEX_CITE_RE = re.compile(r"\\cite[a-zA-Z]*\*?(?:\[[^\]]*\]){0,2}\{([^}]*)\}")
-TEX_KEYS_RE = re.compile(r"\\(label|ref|eqref|autoref|cref|Cref|pageref)\{([^}]*)\}")
-NUM_CITE_RE = re.compile(r"\[(\d+(?:\s*[,–\-]\s*\d+)*)\]")
 
+URL_RE = re.compile(r"https?://[^\s)\]}>\"']+|10\.\d{4,9}/[^\s)\]}>\"']+|[\w.+-]+@[\w-]+\.[\w.]+")
+
+PANDOC_KEY_RE = re.compile(r"@([A-Za-z0-9_][\w:.#$%&\-+?<>~/]*)")
+
+TEX_CITE_RE = re.compile(r"\\cite[a-zA-Z]*\*?(?:\[[^\]]*\]){0,2}\{([^}]*)\}")
+
+TEX_KEYS_RE = re.compile(r"\\(label|ref|eqref|autoref|cref|Cref|pageref)\{([^}]*)\}")
+
+NUM_CITE_RE = re.compile(r"\[(\d+(?:\s*[,–\-]\s*\d+)*)\]")
 
 def strip_comments(text: str, fmt: str) -> str:
     if fmt == "tex":
@@ -166,7 +276,6 @@ def strip_comments(text: str, fmt: str) -> str:
     if fmt == "md":
         return re.sub(r"<!--.*?-->", "", text, flags=re.S)
     return text
-
 
 def math_spans(text: str) -> list[str]:
     spans = []
@@ -184,7 +293,6 @@ def math_spans(text: str) -> list[str]:
         out.append(re.sub(r"\s+", "", s))
     return out
 
-
 def tag_counts(text: str) -> tuple[Counter, list[str]]:
     c = Counter()
     stack, problems = [], []
@@ -201,9 +309,6 @@ def tag_counts(text: str) -> tuple[Counter, list[str]]:
     if stack:
         problems.append(f"unclosed {stack}")
     return c, problems
-
-
-# ---------------------------------------------------------------- checks
 
 def check_segment(sid: str, ko: str, en: str, fmt: str) -> list[tuple[str, str]]:
     f: list[tuple[str, str]] = []
@@ -229,7 +334,6 @@ def check_segment(sid: str, ko: str, en: str, fmt: str) -> list[tuple[str, str]]
     if tc_ko != tc_en:
         f.append(("W", f"formatting tags differ: source {dict(tc_ko)} / English {dict(tc_en)}"))
 
-    # numbers
     kn = Counter(ko_numbers(ko_v))
     hard, soft = en_numbers(en_v)
     hn, sn = Counter(hard), Counter(soft)
@@ -244,13 +348,11 @@ def check_segment(sid: str, ko: str, en: str, fmt: str) -> list[tuple[str, str]]
     if extra:
         f.append(("I", f"numbers only in the English: {', '.join(extra[:12])}"))
 
-    # symbols
     for ch in SYMBOLS:
         a, b = ko_v.count(ch), en_v.count(ch)
         if a > b:
             f.append(("W", f"symbol '{ch}' appears {a}x in the source but {b}x in the English"))
 
-    # inequality words
     en_low = " " + en_v.lower() + " "
     for m in INEQ_RE.finditer(ko_v):
         word = m.group(2)
@@ -270,7 +372,6 @@ def check_segment(sid: str, ko: str, en: str, fmt: str) -> list[tuple[str, str]]
             if bad:
                 f.append(("W", f"'{m.group(0).strip()}' ({word}) may have the wrong strictness: found {bad[0]!r}"))
 
-    # %p
     n_pp = len(re.findall(r"%\s*p(?![a-z])", ko_v))
     if n_pp:
         n_en = len(re.findall(r"percentage[- ]points?|\bpp\b|\bp\.p\.", en_v, flags=re.I))
@@ -279,7 +380,6 @@ def check_segment(sid: str, ko: str, en: str, fmt: str) -> list[tuple[str, str]]
         if re.search(r"\d\s*%p\b", en_v):
             f.append(("E", "'%p' left in the English (write 'percentage points')"))
 
-    # author-year citations written the Korean way
     for m in KO_CITE_RE.finditer(ko_v):
         a1, a2, etal, year = m.group(1), m.group(2), m.group(3), m.group(4)
         a1_last = a1.split()[-1]
@@ -297,7 +397,6 @@ def check_segment(sid: str, ko: str, en: str, fmt: str) -> list[tuple[str, str]]
     for m in KO_NAME_CITE_RE.finditer(ko_v):
         f.append(("W", f"Korean-name citation '{m.group(0).strip()}': use the romanised name from the reference list"))
 
-    # citation keys / numeric citations / labels
     for name, rx in (("Pandoc citation keys", PANDOC_KEY_RE), ("\\cite keys", TEX_CITE_RE)):
         if rx is TEX_CITE_RE:
             a = Counter(k.strip() for g in rx.findall(ko_v) for k in g.split(","))
@@ -314,14 +413,12 @@ def check_segment(sid: str, ko: str, en: str, fmt: str) -> list[tuple[str, str]]
     if a != b:
         f.append(("E", f"\\label/\\ref keys differ: lost {sorted((a - b).elements())[:6]} / added {sorted((b - a).elements())[:6]}"))
 
-    # figure / table / equation / section numbers
     for rx_ko, en_tpl, label in XREF:
         for m in rx_ko.finditer(ko_v):
             n = m.group(1)
             if not re.search(en_tpl.format(n=re.escape(n)), en_v):
                 f.append(("W", f"cross-reference '{m.group(0)}' not found as {label} -> English label + {n}"))
 
-    # math
     if fmt in ("md", "tex"):
         a, b = Counter(math_spans(ko_v)), Counter(math_spans(en_v))
         if a != b:
@@ -341,7 +438,6 @@ def check_segment(sid: str, ko: str, en: str, fmt: str) -> list[tuple[str, str]]
             if rows_a != rows_b:
                 f.append(("E", f"Markdown table structure changed: rows/pipes {rows_a} -> {rows_b}"))
 
-    # markers and links
     for rx in MARKER_RES:
         a, b = len(rx.findall(ko)), len(rx.findall(en))
         if a != b:
@@ -350,7 +446,6 @@ def check_segment(sid: str, ko: str, en: str, fmt: str) -> list[tuple[str, str]]
     if a - b:
         f.append(("E", f"links/DOIs/e-mails changed: {list((a - b).elements())[:3]}"))
     return f
-
 
 def main(argv=None) -> int:
     utf8_console()
@@ -409,6 +504,6 @@ def main(argv=None) -> int:
         print(f"  {level} {sid}: {msg}")
     return 1 if counts.get("E", 0) else 0
 
-
 if __name__ == "__main__":
     sys.exit(main())
+

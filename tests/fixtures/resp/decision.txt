@@ -1,0 +1,17 @@
+Dear Dr. Kim,
+
+Thank you for submitting your manuscript to Transportation Research Part C. The reviewers' comments are below.
+
+Comments from the Editor:
+Please shorten the abstract to 250 words and make sure every abbreviation is defined at first use.
+
+Reviewer #1:
+The paper proposes an outlier filter for signal control. The idea is useful, but several points need clarification.
+
+1. The threshold used by the outlier filter is not justified. How was it chosen?
+2. Section 4 reports a 12.4% reduction in queue length. Please add confidence intervals.
+3) The related work section misses recent studies on adaptive signal control.
+
+Reviewer 2
+- The simulation network is small; discuss whether the results generalize.
+- Figure 3 is hard to read in grayscale.

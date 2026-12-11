@@ -1,55 +1,110 @@
-"""Identity round-trip test for segments.py on a .docx/.md/.tex file.
+"""Identity round trip for the Word and text-format scripts.
 
-Every segment is written back with its own text; the output must keep the same
-visible text and the same objects (images, equations, tables, fields, comments).
-Usage: python tests/roundtrip_test.py plugins/ko-to-en-paper/skills/ko-to-en-paper/scripts <source> <workdir>
+Every segment is written back with its own text. The result must read back to the same
+segments and, for Word, keep the same objects (tables, images, equations, comments,
+footnotes, fields, section breaks). Each script is copied alone into an empty folder and
+run isolated. Run from the repository root:
+
+  python tests/roundtrip_test.py [SOURCE ...]
+
+Without arguments it uses the input files of the evals.
 """
 import re
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
-scripts, src, work = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
-work.mkdir(parents=True, exist_ok=True)
-sys.path.insert(0, str(scripts))
-import segments as S  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
+S = ROOT / "plugins" / "ko-to-en-paper" / "skills" / "ko-to-en-paper" / "scripts"
+DEFAULT = [ROOT / "evals" / "docx-tracked-comment-equation" / "files" / "report_ko.docx",
+           ROOT / "evals" / "md-results-traps" / "files" / "sample_ko.md",
+           ROOT / "evals" / "tex-ieee-method-section" / "files" / "method_ko.tex"]
+OBJECTS = ["<w:tbl>", "<w:drawing>", "<m:oMath>", "<m:oMathPara", "<w:commentReference", "<w:commentRangeStart",
+           "<w:footnoteReference", "<w:fldChar", "<w:hyperlink", "<w:sectPr", "<w:numPr>"]
+fails = []
 
-ko = work / (src.stem + ".ko.seg.md")
-subprocess.run([sys.executable, str(scripts / "segments.py"), "extract", str(src), "-o", str(ko)], check=True)
-meta, segs, order = S.read_segfile(ko)
-en = work / (src.stem + ".identity.en.seg.md")
-S.write_segfile(en, meta, [{"id": i, "action": "", "lang": "", "attrs": {}, "text": segs[i]["text"]} for i in order])
-# headers without action words: rewrite to plain "@@ id"
-txt = en.read_text(encoding="utf-8")
-txt = re.sub(r"^@@ (\S+)[ \t]*\S*[ \t]*$", r"@@ \1", txt, flags=re.M)
-en.write_text(txt, encoding="utf-8")
-out = work / (src.stem + "_RT" + src.suffix)
-subprocess.run([sys.executable, str(scripts / "segments.py"), "apply", str(src), str(en), "-o", str(out), "--ko-seg", str(ko)], check=True)
 
-ko2 = work / (src.stem + "_RT.ko.seg.md")
-subprocess.run([sys.executable, str(scripts / "segments.py"), "extract", str(out), "-o", str(ko2)], check=True, capture_output=True)
-_, segs2, order2 = S.read_segfile(ko2)
-diff = 0
-for i in order:
-    a = segs[i]["text"]
-    b = segs2.get(i, {}).get("text")
-    if a != b:
-        diff += 1
-        if diff <= 8:
-            print("DIFF", i)
-            print("   src:", a[:220])
-            print("   out:", (b or "<missing>")[:220])
-print(f"segments: {len(order)} -> {len(order2)}; text differences: {diff}")
+def check(cond, msg):
+    print(("  ok   " if cond else "  FAIL ") + msg)
+    if not cond:
+        fails.append(msg)
 
-if src.suffix.lower() == ".docx":
-    def counts(path):
-        x = zipfile.ZipFile(path).read("word/document.xml").decode("utf8")
-        keys = ["<w:tbl>", "<w:drawing>", "<m:oMath>", "<m:oMathPara", "<w:commentReference",
-                "<w:commentRangeStart", "<w:footnoteReference", "<w:fldChar", "<w:hyperlink", "<w:sectPr",
-                "<w:ins ", "<w:del ", "<w:numPr>"]
-        return {k: x.count(k) for k in keys}
-    c1, c2 = counts(src), counts(out)
-    for k in c1:
-        flag = "" if c1[k] == c2[k] else "   <-- changed"
-        print(f"  {k:24s} {c1[k]:5d} -> {c2[k]:5d}{flag}")
+
+def run(script, *args, cwd):
+    with tempfile.TemporaryDirectory() as tmp:
+        lone = Path(tmp) / script
+        lone.write_bytes((S / script).read_bytes())
+        res = subprocess.run([sys.executable, "-I", str(lone), *args], cwd=cwd, capture_output=True, text=True)
+    if res.returncode != 0:
+        print(res.stdout + res.stderr)
+    return res.returncode
+
+
+def segments(path):
+    out = {}
+    for block in re.split(r"\n(?=@@ )", Path(path).read_text(encoding="utf-8")):
+        m = re.match(r"@@ (\S+)[^\n]*\n?(.*)", block, re.S)
+        if m:
+            out[m.group(1)] = m.group(2).strip()
+    return out
+
+
+def counts(path):
+    xml = zipfile.ZipFile(path).read("word/document.xml").decode("utf-8")
+    return {k: xml.count(k) for k in OBJECTS + ["<w:ins ", "<w:del "]}
+
+
+def tracked_texts(path):
+    xml = zipfile.ZipFile(path).read("word/document.xml").decode("utf-8")
+    return [t for m in re.finditer(r"<w:ins [^>]*>(.*?)</w:ins>", xml, re.S)
+            if (t := "".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", m.group(1))).strip())]
+
+
+def roundtrip(src, w):
+    word = src.suffix.lower() == ".docx"
+    (w / src.name).write_bytes(src.read_bytes())
+    extract = ("docx_extract.py",) if word else ("seg_text.py", "extract")
+    apply = ("docx_apply.py",) if word else ("seg_text.py", "apply")
+    ko = f"{src.stem}.ko.seg.md"
+    check(run(*extract, src.name, "-o", ko, cwd=w) == 0, f"{src.name}: extract")
+    segs = segments(w / ko)
+    (w / "identity.en.seg.md").write_text("\n".join(f"@@ {k}\n{v}\n" for k, v in segs.items()), encoding="utf-8")
+    out = f"{src.stem}_RT{src.suffix}"
+    check(run(*apply, src.name, "identity.en.seg.md", "-o", out, "--ko-seg", ko, cwd=w) == 0, f"{src.name}: apply")
+    run(*extract, out, "-o", "back.seg.md", cwd=w)
+    check(segments(w / "back.seg.md") == segs, f"{src.name}: same {len(segs)} segments read back")
+    if not word:
+        same = (w / out).read_bytes() == (w / src.name).read_bytes()
+        print(f"  info {src.name}: output {'is byte-identical to' if same else 'differs in layout from'} the source")
+        return
+    c1, c2 = counts(w / src.name), counts(w / out)
+    check(all(c1[k] == c2[k] for k in OBJECTS), f"{src.name}: every object kept")
+    check(c2["<w:ins "] == c2["<w:del "] == 0, f"{src.name}: tracked changes accepted by default")
+    inserted = tracked_texts(w / src.name)
+    if not inserted:
+        return
+    # leave out the paragraphs that hold tracked insertions: --keep-revisions must keep them as they are
+    rest = {k: v for k, v in segs.items() if not any(x in v for x in inserted)}
+    (w / "partial.en.seg.md").write_text("\n".join(f"@@ {k}\n{v}\n" for k, v in rest.items()), encoding="utf-8")
+    run(*apply, src.name, "partial.en.seg.md", "-o", "kept.docx", "--keep-revisions", cwd=w)
+    run(*apply, src.name, "partial.en.seg.md", "-o", "accepted.docx", cwd=w)
+    check(counts(w / "kept.docx")["<w:ins "] == c1["<w:ins "] and tracked_texts(w / "kept.docx") == inserted,
+          f"{src.name}: --keep-revisions keeps tracked insertions in paragraphs left as they are")
+    xml = zipfile.ZipFile(w / "accepted.docx").read("word/document.xml").decode("utf-8")
+    check(counts(w / "accepted.docx")["<w:ins "] == 0 and all(x in xml for x in inserted),
+          f"{src.name}: by default those insertions are accepted and their text kept")
+
+
+def main():
+    sources = [Path(a) for a in sys.argv[1:]] or DEFAULT
+    for src in sources:
+        with tempfile.TemporaryDirectory() as tmp:
+            roundtrip(src.resolve(), Path(tmp))
+    print("ALL PASSED" if not fails else f"{len(fails)} FAILED")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
